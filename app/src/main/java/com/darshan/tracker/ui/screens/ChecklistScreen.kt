@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
@@ -78,6 +79,7 @@ import java.util.Locale
 @Composable
 fun ChecklistScreen(
     state: UiState,
+    onBack: () -> Unit,
     onToggle: (ChecklistItem) -> Unit,
     onFilterChange: (Category?) -> Unit,
     onAdd: (title: String, notes: String, category: Category, isRecurring: Boolean) -> Unit,
@@ -90,11 +92,27 @@ fun ChecklistScreen(
     var showEditor by remember { mutableStateOf(false) }
     var showImport by remember { mutableStateOf(false) }
 
+    val selectedDate = LocalDate.ofEpochDay(state.selectedDay)
+    val title = when (state.selectedDay) {
+        state.todayDay -> "Today"
+        state.todayDay - 1 -> "Yesterday"
+        state.todayDay + 1 -> "Tomorrow"
+        else -> selectedDate.format(DateTimeFormatter.ofPattern("EEE, d MMM", Locale.getDefault()))
+    }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
-                title = { Text("Tracker", fontWeight = FontWeight.ExtraBold) },
+                title = { Text(title, fontWeight = FontWeight.ExtraBold) },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back to calendar"
+                        )
+                    }
+                },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.background
                 ),
@@ -109,14 +127,16 @@ fun ChecklistScreen(
             )
         },
         floatingActionButton = {
-            ExtendedFloatingActionButton(
-                onClick = {
-                    editorTarget = null
-                    showEditor = true
-                },
-                icon = { Icon(Icons.Filled.Add, contentDescription = null) },
-                text = { Text("Add task") }
-            )
+            if (state.selectedDay == state.todayDay) {
+                ExtendedFloatingActionButton(
+                    onClick = {
+                        editorTarget = null
+                        showEditor = true
+                    },
+                    icon = { Icon(Icons.Filled.Add, contentDescription = null) },
+                    text = { Text("Add task") }
+                )
+            }
         }
     ) { padding ->
         LazyColumn(
@@ -199,6 +219,8 @@ fun ChecklistScreen(
 private fun HeroHeader(state: UiState) {
     val done = state.items.count { it.doneToday }
     val total = state.items.size
+    val isToday = state.selectedDay == state.todayDay
+    val isFuture = state.selectedDay > state.todayDay
     val dayProgress by animateFloatAsState(
         targetValue = if (total == 0) 0f else done.toFloat() / total,
         animationSpec = tween(600),
@@ -225,7 +247,7 @@ private fun HeroHeader(state: UiState) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = LocalDate.now().format(
+                            text = LocalDate.ofEpochDay(state.selectedDay).format(
                                 DateTimeFormatter.ofPattern("EEEE, d MMMM", Locale.getDefault())
                             ),
                             style = MaterialTheme.typography.labelMedium,
@@ -234,9 +256,12 @@ private fun HeroHeader(state: UiState) {
                         Spacer(Modifier.height(4.dp))
                         Text(
                             text = when {
-                                total > 0 && done == total -> "All done — perfect day! 🎉"
+                                isFuture -> "Planning ahead 📅"
+                                total > 0 && done == total && isToday -> "All done — perfect day! 🎉"
+                                total > 0 && done == total -> "This day was fully done ✅"
                                 done > 0 -> "Keep it going! 💪"
-                                else -> "Let's make today count"
+                                isToday -> "Let's make today count"
+                                else -> "Catch up on this day"
                             },
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,

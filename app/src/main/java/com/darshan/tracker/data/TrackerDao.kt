@@ -45,26 +45,17 @@ interface TrackerDao {
     @Query("DELETE FROM completions WHERE taskId = :taskId AND day = :day")
     suspend fun deleteCompletion(taskId: Long, day: Long)
 
-    @Query("SELECT * FROM completions WHERE day = :day")
-    fun completionsForDay(day: Long): Flow<List<Completion>>
+    @Query("SELECT * FROM completions")
+    fun allCompletions(): Flow<List<Completion>>
 
     @Query("SELECT COUNT(*) FROM completions WHERE day = :day")
     suspend fun completionCountForDay(day: Long): Int
 
     @Query("SELECT DISTINCT day FROM completions")
-    fun completionDays(): Flow<List<Long>>
-
-    @Query("SELECT DISTINCT day FROM completions")
     suspend fun completionDaysOnce(): List<Long>
 
     @Query("SELECT COUNT(*) FROM completions")
-    fun totalCompletions(): Flow<Int>
-
-    @Query("SELECT COUNT(*) FROM completions")
     suspend fun totalCompletionsOnce(): Int
-
-    @Query("SELECT DISTINCT taskId FROM completions")
-    fun completedTaskIds(): Flow<List<Long>>
 
     @Query("SELECT DISTINCT taskId FROM completions WHERE day < :day")
     suspend fun completedTaskIdsBefore(day: Long): List<Long>

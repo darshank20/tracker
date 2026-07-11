@@ -24,6 +24,11 @@ val GradientStart = Color(0xFF115E4B)
 val GradientEnd = Color(0xFF2E3F7F)
 val GoldColor = Color(0xFFFFC53D)
 
+// Calendar day-status colors
+val StatusComplete = Color(0xFF22A06B)
+val StatusPartial = Color(0xFFF59E0B)
+val StatusMissed = Color(0xFFE5484D)
+
 fun categoryColor(category: Category): Color =
     when (category) {
         Category.HEALTH -> HealthColor

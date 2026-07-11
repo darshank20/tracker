@@ -11,10 +11,10 @@ import com.darshan.tracker.data.ReminderSettings
 import com.darshan.tracker.data.Task
 import com.darshan.tracker.gamification.BadgeStats
 import com.darshan.tracker.gamification.Badges
+import com.darshan.tracker.gamification.DayLogic
 import com.darshan.tracker.gamification.Stats
 import com.darshan.tracker.reminder.ReminderScheduler
 import com.darshan.tracker.share.ShareCodec
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -22,10 +22,11 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
 
 data class ChecklistItem(
     val task: Task,
@@ -35,6 +36,10 @@ data class ChecklistItem(
 data class UiState(
     val items: List<ChecklistItem> = emptyList(),
     val filter: Category? = null,
+    val selectedDay: Long = LocalDate.now().toEpochDay(),
+    val todayDay: Long = LocalDate.now().toEpochDay(),
+    /** epochDay -> status, for every day from first task creation through today. */
+    val dayStatuses: Map<Long, DayLogic.DayStatus> = emptyMap(),
     val streak: Int = 0,
     val bestStreak: Int = 0,
     val xp: Int = 0,
@@ -45,7 +50,6 @@ data class UiState(
     val earnedBadges: Map<String, Long> = emptyMap()
 )
 
-@OptIn(ExperimentalCoroutinesApi::class)
 class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val trackerApp = app as TrackerApp
@@ -53,6 +57,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val settings = trackerApp.settings
 
     private val todayFlow = MutableStateFlow(LocalDate.now().toEpochDay())
+    private val selectedDayFlow = MutableStateFlow(LocalDate.now().toEpochDay())
     val filter = MutableStateFlow<Category?>(null)
 
     private val _events = MutableSharedFlow<String>()
@@ -60,56 +65,91 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private data class Core(
         val tasks: List<Task>,
-        val todayCompletions: List<Completion>,
-        val completionDays: List<Long>,
-        val totalCompletions: Int,
-        val everCompletedIds: Set<Long>
+        val completions: List<Completion>,
+        val awards: List<BadgeAward>
     )
 
     private val core = combine(
         dao.activeTasks(),
-        todayFlow.flatMapLatest { dao.completionsForDay(it) },
-        dao.completionDays(),
-        dao.totalCompletions(),
-        dao.completedTaskIds()
-    ) { tasks, todayCompletions, days, total, everIds ->
-        Core(tasks, todayCompletions, days, total, everIds.toSet())
-    }
+        dao.allCompletions(),
+        dao.badgeAwards()
+    ) { tasks, completions, awards -> Core(tasks, completions, awards) }
 
     val uiState: StateFlow<UiState> = combine(
         core,
-        dao.badgeAwards(),
-        filter
-    ) { core, awards, filter ->
-        val today = todayFlow.value
-        val doneTodayIds = core.todayCompletions.map { it.taskId }.toSet()
-        val items = core.tasks
-            .filter { filter == null || it.category == filter }
-            .filter { task ->
-                // Hide one-time tasks completed on an earlier day.
-                task.isRecurring || task.id !in core.everCompletedIds || task.id in doneTodayIds
-            }
-            .map { ChecklistItem(it, it.id in doneTodayIds) }
-        val xp = Stats.xp(core.totalCompletions)
-        UiState(
-            items = items,
-            filter = filter,
-            streak = Stats.currentStreak(core.completionDays, today),
-            bestStreak = Stats.bestStreak(core.completionDays),
-            xp = xp,
-            level = Stats.level(xp),
-            levelProgress = Stats.levelProgress(xp),
-            totalCompletions = core.totalCompletions,
-            earnedBadges = awards.associate { it.badgeId to it.awardedAt }
-        )
+        filter,
+        selectedDayFlow,
+        todayFlow
+    ) { core, filter, selectedDay, today ->
+        buildState(core, filter, selectedDay, today)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UiState())
 
     val reminderState: StateFlow<ReminderSettings> = settings.reminderSettings
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ReminderSettings())
 
+    private fun buildState(
+        core: Core,
+        filter: Category?,
+        selectedDay: Long,
+        today: Long
+    ): UiState {
+        val infoById = core.tasks.associate { task ->
+            task.id to DayLogic.TaskInfo(task.id, epochDay(task.createdAt), task.isRecurring)
+        }
+        val oneTimeIds = core.tasks.filter { !it.isRecurring }.map { it.id }.toSet()
+        val oneTimeDoneDay: Map<Long, Long> = core.completions
+            .filter { it.taskId in oneTimeIds }
+            .groupBy { it.taskId }
+            .mapValues { (_, list) -> list.minOf { it.day } }
+        val completionsByDay: Map<Long, Set<Long>> = core.completions
+            .groupBy({ it.day }, { it.taskId })
+            .mapValues { it.value.toSet() }
+
+        val filteredTasks = core.tasks.filter { filter == null || it.category == filter }
+        val filteredInfos = filteredTasks.mapNotNull { infoById[it.id] }
+
+        val doneOnSelected = completionsByDay[selectedDay] ?: emptySet()
+        val items = filteredTasks
+            .filter { DayLogic.assignedOn(infoById.getValue(it.id), selectedDay, oneTimeDoneDay) }
+            .map { ChecklistItem(it, it.id in doneOnSelected) }
+
+        val firstDay = filteredInfos.minOfOrNull { it.creationDay } ?: today
+        val dayStatuses = DayLogic.statuses(
+            tasks = filteredInfos,
+            completionsByDay = completionsByDay,
+            oneTimeDoneDay = oneTimeDoneDay,
+            fromDay = firstDay,
+            toDay = today
+        )
+
+        val completionDays = completionsByDay.keys
+        val xp = Stats.xp(core.completions.size)
+        return UiState(
+            items = items,
+            filter = filter,
+            selectedDay = selectedDay,
+            todayDay = today,
+            dayStatuses = dayStatuses,
+            streak = Stats.currentStreak(completionDays, today),
+            bestStreak = Stats.bestStreak(completionDays),
+            xp = xp,
+            level = Stats.level(xp),
+            levelProgress = Stats.levelProgress(xp),
+            totalCompletions = core.completions.size,
+            earnedBadges = core.awards.associate { it.badgeId to it.awardedAt }
+        )
+    }
+
+    private fun epochDay(millis: Long): Long =
+        Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).toLocalDate().toEpochDay()
+
     /** Re-evaluate "today" (call from onResume so the checklist rolls over at midnight). */
     fun refreshDay() {
         todayFlow.value = LocalDate.now().toEpochDay()
+    }
+
+    fun selectDay(day: Long) {
+        selectedDayFlow.value = day
     }
 
     // --- Task CRUD ---
@@ -133,12 +173,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun toggle(item: ChecklistItem) {
         viewModelScope.launch {
-            val today = todayFlow.value
+            val day = selectedDayFlow.value
+            if (day > todayFlow.value) {
+                _events.emit("Future tasks can't be checked off yet ⏳")
+                return@launch
+            }
             if (item.doneToday) {
-                dao.deleteCompletion(item.task.id, today)
+                dao.deleteCompletion(item.task.id, day)
             } else {
-                dao.insertCompletion(Completion(taskId = item.task.id, day = today))
-                evaluateBadges()
+                dao.insertCompletion(Completion(taskId = item.task.id, day = day))
+                evaluateBadges(day)
             }
         }
     }
@@ -158,7 +202,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun onShared() {
         viewModelScope.launch {
             settings.incrementShareCount()
-            evaluateBadges()
+            evaluateBadges(todayFlow.value)
         }
     }
 
@@ -198,17 +242,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     // --- Gamification ---
 
-    private suspend fun evaluateBadges() {
+    private suspend fun evaluateBadges(day: Long) {
         val today = todayFlow.value
         val completionDays = dao.completionDaysOnce()
         val total = dao.totalCompletionsOnce()
         val xp = Stats.xp(total)
 
         val activeTasks = dao.activeTasksOnce()
-        val doneBefore = dao.completedTaskIdsBefore(today).toSet()
-        val doneToday = dao.completedTaskIdsForDayOnce(today).toSet()
-        val todayList = activeTasks.filter { it.isRecurring || it.id !in doneBefore }
-        val perfectDay = todayList.isNotEmpty() && todayList.all { it.id in doneToday }
+        val doneBefore = dao.completedTaskIdsBefore(day).toSet()
+        val doneOnDay = dao.completedTaskIdsForDayOnce(day).toSet()
+        val dayList = activeTasks.filter { it.isRecurring || it.id !in doneBefore }
+        val perfectDay = dayList.isNotEmpty() && dayList.all { it.id in doneOnDay }
 
         val stats = BadgeStats(
             totalCompletions = total,

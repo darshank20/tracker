@@ -5,13 +5,15 @@ import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Checklist
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
@@ -26,6 +28,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -33,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import com.darshan.tracker.ui.MainViewModel
 import com.darshan.tracker.ui.screens.AchievementsScreen
+import com.darshan.tracker.ui.screens.CalendarScreen
 import com.darshan.tracker.ui.screens.ChecklistScreen
 import com.darshan.tracker.ui.screens.SettingsScreen
 import com.darshan.tracker.ui.theme.TrackerTheme
@@ -79,7 +83,7 @@ class MainActivity : ComponentActivity() {
 }
 
 private enum class Tab(val label: String) {
-    CHECKLIST("Checklist"),
+    CALENDAR("Calendar"),
     ACHIEVEMENTS("Achievements"),
     SETTINGS("Settings")
 }
@@ -89,6 +93,7 @@ fun AppRoot(viewModel: MainViewModel) {
     val state by viewModel.uiState.collectAsState()
     val reminder by viewModel.reminderState.collectAsState()
     var tabIndex by rememberSaveable { mutableIntStateOf(0) }
+    var showChecklist by rememberSaveable { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
 
@@ -96,35 +101,13 @@ fun AppRoot(viewModel: MainViewModel) {
         viewModel.events.collect { snackbarHostState.showSnackbar(it) }
     }
 
-    Scaffold(
-        snackbarHost = { SnackbarHost(snackbarHostState) },
-        bottomBar = {
-            NavigationBar {
-                Tab.entries.forEachIndexed { index, tab ->
-                    NavigationBarItem(
-                        selected = tabIndex == index,
-                        onClick = { tabIndex = index },
-                        icon = {
-                            Icon(
-                                imageVector = when (tab) {
-                                    Tab.CHECKLIST -> Icons.Filled.Checklist
-                                    Tab.ACHIEVEMENTS -> Icons.Filled.EmojiEvents
-                                    Tab.SETTINGS -> Icons.Filled.Settings
-                                },
-                                contentDescription = tab.label
-                            )
-                        },
-                        label = { Text(tab.label) }
-                    )
-                }
-            }
-        }
-    ) { padding ->
-        val content = Modifier.padding(padding)
-        when (Tab.entries[tabIndex]) {
-            Tab.CHECKLIST -> androidx.compose.foundation.layout.Box(content) {
+    if (showChecklist) {
+        BackHandler { showChecklist = false }
+        Scaffold(snackbarHost = { SnackbarHost(snackbarHostState) }) { padding ->
+            Box(Modifier.padding(padding)) {
                 ChecklistScreen(
                     state = state,
+                    onBack = { showChecklist = false },
                     onToggle = viewModel::toggle,
                     onFilterChange = { viewModel.filter.value = it },
                     onAdd = viewModel::addTask,
@@ -144,11 +127,46 @@ fun AppRoot(viewModel: MainViewModel) {
                     onImport = viewModel::importFromText
                 )
             }
-            Tab.ACHIEVEMENTS -> androidx.compose.foundation.layout.Box(content) {
-                AchievementsScreen(state)
+        }
+        return
+    }
+
+    Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        bottomBar = {
+            NavigationBar {
+                Tab.entries.forEachIndexed { index, tab ->
+                    NavigationBarItem(
+                        selected = tabIndex == index,
+                        onClick = { tabIndex = index },
+                        icon = {
+                            Icon(
+                                imageVector = when (tab) {
+                                    Tab.CALENDAR -> Icons.Filled.CalendarMonth
+                                    Tab.ACHIEVEMENTS -> Icons.Filled.EmojiEvents
+                                    Tab.SETTINGS -> Icons.Filled.Settings
+                                },
+                                contentDescription = tab.label
+                            )
+                        },
+                        label = { Text(tab.label) }
+                    )
+                }
             }
-            Tab.SETTINGS -> androidx.compose.foundation.layout.Box(content) {
-                SettingsScreen(
+        }
+    ) { padding ->
+        Box(Modifier.padding(padding)) {
+            when (Tab.entries[tabIndex]) {
+                Tab.CALENDAR -> CalendarScreen(
+                    state = state,
+                    onFilterChange = { viewModel.filter.value = it },
+                    onDayClick = { day ->
+                        viewModel.selectDay(day)
+                        showChecklist = true
+                    }
+                )
+                Tab.ACHIEVEMENTS -> AchievementsScreen(state)
+                Tab.SETTINGS -> SettingsScreen(
                     reminder = reminder,
                     onReminderEnabled = viewModel::setReminderEnabled,
                     onReminderTime = viewModel::setReminderTime
