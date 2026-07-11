@@ -17,6 +17,17 @@ android {
         versionName = "1.1"
     }
 
+    signingConfigs {
+        // Checked-in debug keystore so every CI/dev build has the same signature
+        // and installs update in place. Debug-only convenience key, not a secret.
+        getByName("debug") {
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
